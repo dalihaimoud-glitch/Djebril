@@ -7,53 +7,15 @@
 import { desc } from "drizzle-orm";
 import { db } from "@/db";
 import { studioCredentials } from "@/db/schema";
+import { readSignedSessionToken, SESSION_TTL_SECONDS, signSessionPayload, type SessionPayload } from "@/lib/session-token";
 
-export const SESSION_COOKIE = "studio_session";
-export const SESSION_TTL_SECONDS = 60 * 60 * 12; // 12 heures
+export { SESSION_COOKIE, SESSION_TTL_SECONDS } from "@/lib/session-token";
 
 export const DEFAULT_PASSWORD = "studio-clair-2026";
 export const DEFAULT_RESET_CODE = "studio-secours-2026";
-const DEFAULT_SECRET = "studio-clair-local-secret";
-
-type SessionPayload = {
-  sub: string;
-  ver: number;
-  exp: number;
-};
-
-function getSecret() {
-  return process.env.STUDIO_SESSION_SECRET || DEFAULT_SECRET;
-}
 
 export function getStudioPassword() {
   return process.env.STUDIO_PASSWORD || DEFAULT_PASSWORD;
-}
-
-function toBase64Url(bytes: Uint8Array) {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function fromBase64Url(value: string) {
-  const padded = value.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(value.length / 4) * 4, "=");
-  const binary = atob(padded);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-  return bytes;
-}
-
-async function sign(value: string) {
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(getSecret()),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(value));
-  return new Uint8Array(signature);
 }
 
 /**
@@ -83,35 +45,12 @@ export async function createSessionToken(owner = "studio") {
     ver: version > 0 ? version : 1,
     exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
   };
-  const encodedPayload = toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
-  const signature = await sign(encodedPayload);
-  return `${encodedPayload}.${toBase64Url(signature)}`;
+  return signSessionPayload(payload);
 }
 
 export async function verifySessionToken(token?: string | null) {
-  if (!token) return false;
-  const [encodedPayload, encodedSignature] = token.split(".");
-  if (!encodedPayload || !encodedSignature) return false;
-
-  let payload: SessionPayload;
-  try {
-    payload = JSON.parse(new TextDecoder().decode(fromBase64Url(encodedPayload))) as SessionPayload;
-  } catch {
-    return false;
-  }
-
-  if (!payload?.exp || payload.exp * 1000 < Date.now()) return false;
-  if (!Number.isFinite(payload.ver)) return false;
-
-  const expected = await sign(encodedPayload);
-  const provided = fromBase64Url(encodedSignature);
-  if (expected.length !== provided.length) return false;
-
-  let difference = 0;
-  for (let index = 0; index < expected.length; index += 1) {
-    difference |= (expected[index] ?? 0) ^ (provided[index] ?? 0);
-  }
-  if (difference !== 0) return false;
+  const payload = await readSignedSessionToken(token);
+  if (!payload) return false;
 
   const currentVersion = await getCurrentSessionVersion();
   // -1 = impossible de vérifier : on refuse l’accès (échec fermé).
