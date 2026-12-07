@@ -1,5 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth";
+// Le proxy s’exécute en environnement edge, sans accès à PostgreSQL : il ne
+// vérifie que la signature et l’expiration du cookie. Les routes API et les
+// pages serveur refont la vérification complète (sessions révoquées incluses).
+import { readSignedSessionToken, SESSION_COOKIE } from "@/lib/session-token";
 
 const PUBLIC_PATHS = ["/connexion", "/api/auth/login", "/api/auth/reset", "/api/health"];
 
@@ -34,14 +37,13 @@ export async function proxy(request: NextRequest) {
   }
 
   const isPublic = PUBLIC_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
-  const authenticated = await verifySessionToken(request.cookies.get(SESSION_COOKIE)?.value);
-
   if (isPublic) {
-    if (authenticated && pathname === "/connexion") {
-      return NextResponse.redirect(new URL("/", request.url));
-    }
+    // La redirection d’un visiteur déjà connecté hors de /connexion est faite
+    // par la page elle-même, après vérification complète de la session.
     return NextResponse.next();
   }
+
+  const authenticated = Boolean(await readSignedSessionToken(request.cookies.get(SESSION_COOKIE)?.value));
 
   if (!authenticated) {
     if (pathname.startsWith("/api/")) {
